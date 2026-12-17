@@ -65,7 +65,7 @@ const COUNT_POLL_MS = 10000
 // retry directive — never by a button.
 export function FailedFiles() {
     const [failedFilesTab, setFailedFilesTab] = useFailedFilesTab()
-    const total = useFailureTotal()
+    const { total, jobErrors } = useFailureCounts()
     return (
         <FilterContainer
             label={
@@ -79,11 +79,16 @@ export function FailedFiles() {
                             {total}
                         </Badge>
                     )}
+                    {jobErrors > 0 && (
+                        <Badge variant="secondary" title="Item errors from previous jobs">
+                            {jobErrors} job {jobErrors === 1 ? "error" : "errors"}
+                        </Badge>
+                    )}
                 </div>
             }
-            description="Files the scan or a model could not process. Confirmed failures are skipped on later runs; unconfirmed ones get another attempt, and audit-only entries record files that were indexed without visuals."
+            description="Confirmed failures are skipped on later runs. Unconfirmed files get another attempt. Audit entries show files indexed without visuals. Job Errors lists items that could not be processed during a particular run."
             storageKey="failedFiles"
-            // The card is collapsed by default and its two tables poll every
+            // The card is collapsed by default and its tables poll every
             // 2.5s; without this they keep polling behind a closed card on
             // every page that mounts it. The header count below is what still
             // has to run, and it does so at a tenth of the rate.
@@ -95,9 +100,10 @@ export function FailedFiles() {
                 onValueChange={(value) => setFailedFilesTab(value as any)}
                 className="mt-4"
             >
-                <TabsList>
+                <TabsList className="h-auto flex-wrap">
                     <TabsTrigger value="extraction">Extraction Failures</TabsTrigger>
                     <TabsTrigger value="scan">File Scan Failures</TabsTrigger>
+                    <TabsTrigger value="jobs">Job Errors</TabsTrigger>
                 </TabsList>
                 <TabsContent value="extraction">
                     <ExtractionFailures />
@@ -105,17 +111,17 @@ export function FailedFiles() {
                 <TabsContent value="scan">
                     <ScanFailures />
                 </TabsContent>
+                <TabsContent value="jobs">
+                    <ExtractionFailures jobs />
+                </TabsContent>
             </Tabs>
         </FilterContainer>
     )
 }
 
-// The collapsed card is otherwise indistinguishable from one with nothing in
-// it, and "nothing is wrong" is the one thing this surface must not imply by
-// omission. Both ledgers are asked for a single row because only `total`
-// matters, and neither read is gated on the card being open — that is the
-// whole point of the count.
-function useFailureTotal() {
+// Request one row for the two totals while the card is collapsed.
+// Historical job errors have a separate count because a later run can succeed.
+function useFailureCounts() {
     const [dbs] = useSelectedDBs()
     const countParams = { params: { query: { ...dbs, limit: 1 } } }
     const countOptions = { refetchInterval: COUNT_POLL_MS }
@@ -131,10 +137,13 @@ function useFailureTotal() {
         countParams,
         countOptions,
     )
-    return (extraction?.total || 0) + (scan?.total || 0)
+    return {
+        total: (extraction?.total || 0) + (scan?.total || 0),
+        jobErrors: extraction?.job_failures_total ?? 0,
+    }
 }
 
-export function ExtractionFailures() {
+export function ExtractionFailures({ jobs = false }: { jobs?: boolean }) {
     const [dbs] = useSelectedDBs()
     const [errorClass, setErrorClass] = useState(ANY_CLASS)
     const [offset, setOffset] = useState(0)
@@ -146,7 +155,7 @@ export function ExtractionFailures() {
             params: {
                 query: {
                     ...dbs,
-                    error_class: errorClass === ANY_CLASS ? undefined : errorClass,
+                    error_class: jobs || errorClass === ANY_CLASS ? undefined : errorClass,
                     limit: PAGE_SIZE,
                     offset,
                 },
@@ -157,6 +166,33 @@ export function ExtractionFailures() {
             placeholderData: keepPreviousData,
         },
     )
+    // The API pages these independently. A media class filter excludes
+    // job errors, including memory refusals on otherwise valid files.
+    if (jobs) {
+        const failures = data?.job_failures ?? []
+        return (
+            <FailureTable
+                offset={offset}
+                setOffset={setOffset}
+                total={data?.job_failures_total ?? 0}
+                rows={failures.length}
+                headers={["Job", "Model", "Error", "Path", "Stage", "When"]}
+            >
+                {failures.map((failure) => (
+                    <TableRow key={failure.id}>
+                        <TableCell>#{failure.job_id}</TableCell>
+                        <TableCell className="font-mono">{failure.setter_name}</TableCell>
+                        <TableCell className="min-w-64 max-w-lg whitespace-pre-wrap break-words">
+                            {failure.error}
+                        </TableCell>
+                        <PathCell path={failure.path} fallback={failure.sha256} />
+                        <TableCell>{failure.stage}</TableCell>
+                        <TableCell>{prettyPrintDate(failure.occurred_at)}</TableCell>
+                    </TableRow>
+                ))}
+            </FailureTable>
+        )
+    }
     const failures: ExtractionFailure[] = data?.failures || []
     return (
         <FailureTable
@@ -269,8 +305,8 @@ function FailureTable({
     headers,
     children,
 }: {
-    errorClass: string
-    setErrorClass: (value: string) => void
+    errorClass?: string
+    setErrorClass?: (value: string) => void
     offset: number
     setOffset: (value: number) => void
     total: number
@@ -281,27 +317,34 @@ function FailureTable({
     return (
         <div className="w-full">
             <div className="flex items-center py-4">
-                <Select
-                    value={errorClass}
-                    onValueChange={(value) => {
-                        // A narrower filter has fewer pages, so an offset kept
-                        // from the old set would land the user on a blank one.
-                        setOffset(0)
-                        setErrorClass(value)
-                    }}
-                >
-                    <SelectTrigger className="max-w-sm mr-4">
-                        <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                        <SelectItem value={ANY_CLASS}>All failure classes</SelectItem>
-                        {ERROR_CLASSES.map((option) => (
-                            <SelectItem key={option.value} value={option.value}>
-                                {option.label}
-                            </SelectItem>
-                        ))}
-                    </SelectContent>
-                </Select>
+                {!setErrorClass ? (
+                    <p className="text-sm text-muted-foreground">
+                        These entries show what happened in past jobs. The files can be
+                        processed again and may already have succeeded on a later run.
+                    </p>
+                ) : (
+                    <Select
+                        value={errorClass}
+                        onValueChange={(value) => {
+                            // A narrower filter has fewer pages, so an offset kept
+                            // from the old set would land the user on a blank one.
+                            setOffset(0)
+                            setErrorClass(value)
+                        }}
+                    >
+                        <SelectTrigger className="max-w-sm mr-4">
+                            <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                            <SelectItem value={ANY_CLASS}>All failure classes</SelectItem>
+                            {ERROR_CLASSES.map((option) => (
+                                <SelectItem key={option.value} value={option.value}>
+                                    {option.label}
+                                </SelectItem>
+                            ))}
+                        </SelectContent>
+                    </Select>
+                )}
             </div>
             <ScrollArea className="max-w-[97vw] whitespace-nowrap">
                 <div className="rounded-md border">

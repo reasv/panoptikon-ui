@@ -51,7 +51,7 @@ export function MaxBatchSize({
 
     const tooltip = capped
         ? `Never more than ${slider[0]} items at once.`
-        : "Batch size is chosen automatically; switch Auto off to set a ceiling."
+        : "Turn off Auto to set a maximum number of items per batch."
     return (
         <div className="flex flex-col items-left rounded-lg border p-4 mt-4">
             <div className="flex flex-row items-center justify-between">
@@ -61,7 +61,7 @@ export function MaxBatchSize({
                     </Label>
                     <div className="text-gray-400">
                         <span>
-                            On Auto, the server picks the largest batch that fits in VRAM
+                            Auto adjusts batch size to the model, inputs and available memory.
                         </span>
                     </div>
                 </div>
@@ -81,7 +81,7 @@ export function MaxBatchSize({
                         onValueChange={setSlider}
                         onValueCommit={(committed) => commitCap(committed[0])}
                         min={1}
-                        max={256}
+                        max={Math.max(256, lastCap, savedCap ?? 0)}
                         step={1}
                         className="mt-4"
                         aria-label="Max batch size"

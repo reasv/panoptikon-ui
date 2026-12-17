@@ -12,6 +12,7 @@ type DesktopUpdateStatus = {
   available: boolean
   target_version: string | null
   ribbon_visible: boolean
+  accelerator_notice?: "cuda" | "rocm" | "mps" | "unsupported_rocm"
   sysmem_fallback_notice?: { visible: boolean, worker_python: string | null }
 }
 
@@ -64,10 +65,25 @@ export function DesktopUpdateRibbon({ onVisibilityChange }: { onVisibilityChange
   const updateVisible = Boolean(enabled && update?.available && update.ribbon_visible && update.target_version)
   // One ribbon at a time, so the page offsets stay one ribbon high.
   const notice = enabled && !updateVisible ? update?.sysmem_fallback_notice : undefined
-  const visible = updateVisible || Boolean(notice?.visible)
+  const [hiddenAccelerator, setHiddenAccelerator] = useState<string>()
+  const accelerator = enabled && !updateVisible && !notice?.visible ? update?.accelerator_notice : undefined
+  const showAccelerator = accelerator && accelerator !== hiddenAccelerator
+  const visible = updateVisible || Boolean(notice?.visible || showAccelerator)
   useEffect(() => onVisibilityChange?.(visible), [onVisibilityChange, visible])
   if (notice?.visible) {
     return <SysmemFallbackRibbon workerPython={notice.worker_python} onChanged={() => status.refetch()} />
+  }
+  if (showAccelerator) {
+    const message = accelerator === "unsupported_rocm"
+      ? "This AMD GPU is unsupported by the ROCm build. CPU is the safe default. Advanced users can review HSA_OVERRIDE_GFX_VERSION."
+      : `The CPU build is installed. You can run accelerator setup for ${accelerator.toUpperCase()}.`
+    return (
+      <aside className="relative z-40 flex min-h-12 shrink-0 items-center justify-center gap-3 border-b border-orange-900/70 bg-orange-950/90 px-4 py-2 text-sm text-orange-50" aria-label="Accelerator setup">
+        <p className="min-w-0 truncate" title={message}>{error ? <span role="alert">Open Desktop → Server → Accelerator setup.</span> : message}</p>
+        <Button size="sm" className="h-8 shrink-0" onClick={() => act("/api/desktop/accelerator-setting/open")}>Review setup</Button>
+        <button aria-label="Hide accelerator notice" onClick={() => setHiddenAccelerator(accelerator)}><X className="h-4 w-4" /></button>
+      </aside>
+    )
   }
   if (!updateVisible || !update?.target_version) return null
 

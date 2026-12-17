@@ -1,3 +1,4 @@
+import { updatedGroupSettings, scheduledJobs } from "@/lib/jobSettings"
 import { $api } from "@/lib/api"
 import { useSelectedDBs } from "@/lib/state/database"
 import { keepPreviousData, useQueryClient } from "@tanstack/react-query"
@@ -62,25 +63,18 @@ export function ModelConfig(
     )
 
     // Resolves whether the save landed, so optimistic controls can revert.
-    const setValues = async (batchSize: number | null | undefined, threshold: number | null | undefined): Promise<boolean> => {
-        const { data } = await refetch()
-        if (!data) return false
-        const systemConfig = data
-        // The config without the current group
-        const job_settings = systemConfig.job_settings !== undefined ? systemConfig.job_settings.filter((v) => !((v.group_name === modelConfig.group_name) && !v.inference_id)) : []
+    const setValues = async (change: { default_batch_size: number | null } | { default_threshold: number }): Promise<boolean> => {
+        const { data, isError } = await refetch()
+        if (isError || !data) {
+            toast({ title: "Settings not saved", description: "Could not refresh job settings. Try again.", variant: "destructive" })
+            return false
+        }
         // Add the new config
         return await new Promise<boolean>((resolve) => {
             changeSettings.mutate({
                 body: {
-                    ...systemConfig,
-                    job_settings: [
-                        ...job_settings,
-                        {
-                            group_name: modelConfig.group_name,
-                            default_batch_size: batchSize,
-                            default_threshold: threshold,
-                        },
-                    ],
+                    ...data,
+                    job_settings: updatedGroupSettings(data.job_settings ?? [], modelConfig.group_name, change),
                 },
                 params: { query: dbs }
             }, {
@@ -99,7 +93,7 @@ export function ModelConfig(
                     min={0}
                     max={1}
                     confidence={modelConfig.default_threshold}
-                    setConfidence={(value) => setValues(modelConfig.default_batch_size, value)}
+                    setConfidence={(value) => setValues({ default_threshold: value })}
                 />}
             </div>
             {/* Collapsed by default: auto suits almost everyone. */}
@@ -110,7 +104,7 @@ export function ModelConfig(
             >
                 <MaxBatchSize
                     value={modelConfig.default_batch_size}
-                    setValue={(value) => setValues(value, modelConfig.default_threshold)}
+                    setValue={(value) => setValues({ default_batch_size: value })}
                 />
             </FilterContainer>
         </>
@@ -118,36 +112,19 @@ export function ModelConfig(
 }
 
 
-export function useModelConfig(group: Group) {
-    const [dbs] = useSelectedDBs()
-    const { data, error, isError, refetch, isFetching } = $api.useQuery(
-        "get",
-        "/api/jobs/config",
-        {
-            params: {
-                query: dbs,
-            },
-        },
-        {
-            placeholderData: keepPreviousData,
-        },
-    )
-    const config = data && data.job_settings !== undefined ? data.job_settings.filter((v) => (v.group_name === group.group_name) && !v.inference_id) : []
-    return config.length > 0 ? config[0] : {
-        group_name: group.group_name,
-        // Auto, not the registry's default_batch_size, which is not a user cap.
-        default_batch_size: null,
-        default_threshold: group.default_threshold,
-    }
-}
-
-
-export function useCronJobSchedule() {
+export function useCronJobSchedule(group: Group, onSaved: () => void) {
     const [dbs] = useSelectedDBs()
     const queryClient = useQueryClient()
     const { toast } = useToast()
+    const saveFailed = () => toast({
+        title: "Schedule not saved",
+        description: "Could not update the job settings. Try again.",
+        variant: "destructive",
+    })
     const changeSettings = $api.useMutation("put", "/api/jobs/config", {
+        onError: saveFailed,
         onSuccess: () => {
+            onSaved()
             queryClient.invalidateQueries({
                 queryKey: [
                     "get",
@@ -177,31 +154,13 @@ export function useCronJobSchedule() {
             placeholderData: keepPreviousData,
         },
     )
-    // An omitted or null `batch_size` schedules the model on auto.
-    const addToSchedule = async (inference_ids: string[], batch_size?: number | null, threshold?: number) => {
-        const { data } = await refetch()
-        if (!data) return
-        const systemConfig = data
-        // The config without the jobs that are being added
-        const jobs = systemConfig.cron_jobs !== undefined ? systemConfig.cron_jobs.filter((v) => {
-            return !(inference_ids.includes(v.inference_id))
-        }) : []
-
-        const newJobs = inference_ids.map((inference_id) => {
-            return {
-                inference_id,
-                batch_size,
-                threshold,
-            }
-        })
-        // Add the new config
+    const addToSchedule = async (ids: string[]) => {
+        const { data, isError } = await refetch()
+        if (isError || !data) return saveFailed()
         changeSettings.mutate({
             body: {
-                ...systemConfig,
-                cron_jobs: [
-                    ...jobs,
-                    ...newJobs,
-                ],
+                ...data,
+                cron_jobs: scheduledJobs(data, group, ids),
             },
             params: { query: dbs }
         })

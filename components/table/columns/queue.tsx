@@ -1,7 +1,7 @@
 import { ColumnDef } from "@tanstack/react-table"
 import { components } from "@/lib/panoptikon"
 import { Checkbox } from "@/components/ui/checkbox"
-import { formatMaxBatchSize } from "@/components/scan/MaxBatchSize"
+import { pendingBatchSize } from "@/lib/jobSettings"
 
 // A job type the UI doesn't know falls back to its own wire name rather than
 // a placeholder: unhelpful, but at least it says which job is running.
@@ -98,7 +98,7 @@ export const jobQueueColumns: ColumnDef<components["schemas"]["JobModel"]>[] = [
         // Only extraction jobs run models, so only they have a batch size.
         cell: ({ row }) =>
             row.original.job_type === "data_extraction"
-                ? formatMaxBatchSize(row.original.batch_size)
+                ? pendingBatchSize(row.original.batch_size)
                 : "",
     },
     {

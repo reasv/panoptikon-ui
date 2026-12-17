@@ -1,3 +1,4 @@
+import { jobDefaults } from "@/lib/jobSettings"
 import { $api } from "@/lib/api"
 import { useSelectedDBs } from "@/lib/state/database"
 import { keepPreviousData, useQueryClient } from "@tanstack/react-query"
@@ -14,7 +15,7 @@ import React from "react"
 import { RowSelectionState } from "@tanstack/react-table"
 import { Button } from "@/components/ui/button"
 import { useToast } from "@/components/ui/use-toast"
-import { ModelConfig, useCronJobSchedule, useModelConfig } from "./ModelConfig"
+import { ModelConfig, useCronJobSchedule } from "./ModelConfig"
 import { useExtractionGroupTabs } from "@/lib/state/ScanTabs"
 import { splitByFirstSlash } from "../SearchTypeSelector"
 import { dataSettersColumns } from "../table/columns/dataSetters"
@@ -72,7 +73,6 @@ export function GroupTab({ group }: { group: Group }) {
     const queryClient = useQueryClient()
     const { toast } = useToast()
     const [dbs] = useSelectedDBs()
-    const modelConfig = useModelConfig(group)
     const externalInputs = useExternalInputs()
     const clientConfig = useClientConfig()
     const selectedInferenceIds = selectedValues.map((model) => `${group.group_name}/${model.inference_id}`)
@@ -110,12 +110,9 @@ export function GroupTab({ group }: { group: Group }) {
             params: {
                 query: {
                     ...dbs,
-                    inference_ids: selectedValues.map(
-                        (model) => `${group.group_name}/${model.inference_id}`,
-                    ),
-                    // null = auto: the inference server sizes the batches.
-                    batch_size: modelConfig.default_batch_size ?? null,
-                    threshold: modelConfig.default_threshold,
+                    // The server resolves saved caps and thresholds per model.
+                    // A group-wide request value would override those choices.
+                    inference_ids: selectedInferenceIds,
                 },
             },
         })
@@ -125,14 +122,12 @@ export function GroupTab({ group }: { group: Group }) {
             params: {
                 query: {
                     ...dbs,
-                    inference_ids: selectedValues.map(
-                        (model) => `${group.group_name}/${model.inference_id}`,
-                    ),
+                    inference_ids: selectedInferenceIds,
                 },
             },
         })
     }
-    const { data, error, isError, refetch, isFetching } = $api.useQuery(
+    const { data } = $api.useQuery(
         "get",
         "/api/jobs/config",
         {
@@ -144,13 +139,12 @@ export function GroupTab({ group }: { group: Group }) {
             placeholderData: keepPreviousData,
         },
     )
-    const addToSchedule = useCronJobSchedule()
-    const addToCronSchedule = () => {
-        const batchSize = modelConfig.default_batch_size || null
-        const threshold = modelConfig.default_threshold === null ? undefined : modelConfig.default_threshold
-        addToSchedule(selectedValues.map((model) => `${group.group_name}/${model.inference_id}`), batchSize, threshold)
-        setSelected({})
+    const defaults = jobDefaults(data?.job_settings ?? [], group.group_name)
+    const modelConfig = {
+        ...defaults,
+        default_threshold: defaults.default_threshold ?? group.default_threshold,
     }
+    const addToSchedule = useCronJobSchedule(group, () => setSelected({}))
     return (
         <TabsContent value={group.group_name}>
             <ScrollArea className="max-w-[97vw] whitespace-nowrap">
@@ -201,7 +195,7 @@ export function GroupTab({ group }: { group: Group }) {
                                     disabled={selectedValues.length === 0 || requirementsMissing || unavailableSelected}
                                     className="ml-4 mr-4"
                                     variant="outline"
-                                    onClick={() => addToCronSchedule()}
+                                    onClick={() => addToSchedule(selectedInferenceIds)}
                                 >
                                     Add to Cron Schedule
                                 </Button>
@@ -253,12 +247,7 @@ export function ExistingDataTab({ groups }: { groups: Group[] }) {
 
     const setterList = setters.map(([setter, count]) => {
         const [group_name, inference_id] = splitByFirstSlash(setter)
-        const groupConfig = jobConfigs.find(
-            (config) => group_name === config.group_name,
-        )
-        const specificConfig = jobConfigs.find(
-            (model) => model.inference_id === setter,
-        )
+        const config = jobDefaults(jobConfigs, group_name, setter)
         const groupData = groups.find(
             (group) => group.group_name === group_name,
         )
@@ -270,8 +259,8 @@ export function ExistingDataTab({ groups }: { groups: Group[] }) {
             count,
             description,
             // User-set caps only; none means auto (null).
-            batch_size: specificConfig?.default_batch_size || groupConfig?.default_batch_size || null,
-            threshold: specificConfig?.default_threshold || groupConfig?.default_threshold || groupData?.default_threshold || undefined,
+            batch_size: config.default_batch_size,
+            threshold: config.default_threshold ?? groupData?.default_threshold ?? undefined,
         }
     })
 

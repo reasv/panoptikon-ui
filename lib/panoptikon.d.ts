@@ -215,6 +215,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/desktop/accelerator-setting/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["open_desktop_accelerator_setting"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/desktop/external-inputs": {
         parameters: {
             query?: never;
@@ -2599,11 +2615,9 @@ export interface components {
             headroom_mb: number;
             /**
              * Format: int64
-             * @description The admission budget: `min(total × cap_fraction, room − external −
-             *     reserve_mb − the charges and load reservations of the other devices
-             *     sharing the RAM)`, an APU's only beyond the carve-out it can still
-             *     use. The room is `total`; on an APU's RAM side carve-out plus host
-             *     RAM, of which the reserve withholds at most the deliverable RAM.
+             * @description Admission budget after reserving space within both the configured
+             *     partition and physical memory. External usage and RAM-domain peers
+             *     reduce physical room. An APU can still use its dedicated carve-out.
              */
             limit_mb: number;
             /** Format: int64 */
@@ -2612,7 +2626,7 @@ export interface components {
             margin: number;
             /**
              * Format: int64
-             * @description The reserve applied to this GPU on top of `external_mb`.
+             * @description Reserve for whichever limit binds, in MiB.
              */
             reserve_mb: number;
             /**
@@ -3133,8 +3147,8 @@ export interface components {
             clean_windows: number;
             /**
              * Format: int64
-             * @description Half the batch a replica of this model was running here when its
-             *     process died mid-window: caps `unit_budget` until the server restarts.
+             * @description Temporary limit after a likely memory kill. Starts at half the lost
+             *     budget, then doubles for two clean windows before it is removed.
              */
             death_cap_units?: number | null;
             /**
@@ -5696,6 +5710,31 @@ export interface operations {
             };
         };
     };
+    open_desktop_accelerator_setting: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Desktop settings opened at the accelerator setting */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Same-origin browser request required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     desktop_external_inputs: {
         parameters: {
             query?: never;
@@ -6309,6 +6348,11 @@ export interface operations {
                 max_batch?: number;
                 /** @description Additive: lazy prewarm hint, as on load (absent = true). */
                 prewarm?: boolean;
+                /**
+                 * @description Unfinished items in the caller's job, including this request's items.
+                 *     Used to estimate whether a batch size probe will pay off.
+                 */
+                remaining_items?: number;
             };
             header?: never;
             path: {

@@ -14,7 +14,7 @@ export const useJobHistoryTab = () =>
 export const useFailedFilesTab = () =>
   useQueryState(
     `fft`,
-    parseAsStringEnum(["extraction", "scan"])
+    parseAsStringEnum(["extraction", "scan", "jobs"])
       .withOptions({
         history: "push",
         clearOnDefault: true,
