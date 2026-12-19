@@ -28,10 +28,12 @@ check("rescheduling replaces only selected IDs", jobs.length === 3 && jobs[0] ==
 check("cron preserves a tighter model limit", jobs[1].batch_size === 4 && jobs[1].threshold === 0.6)
 check("cron gives siblings the group settings", jobs[2].batch_size === 32 && jobs[2].threshold === 0.2)
 check("cron never copies a registry batch size", scheduledJobs({}, { group_name: "clip", default_batch_size: 64 }, ids).every(job => job.batch_size === null))
+check("cron leaves an unsaved threshold to each model's own default", scheduledJobs({}, { group_name: "clip", default_threshold: 0.2 }, ids).every(job => job.threshold === null))
 check("a stored schedule cap stays explicit", pendingBatchSize(jobs[1].batch_size) === "4")
 check("an unset cap can inherit later settings", [undefined, null, 0, -1].every(value => pendingBatchSize(value) === "From settings"))
 const edited = updatedGroupSettings([one, group], "clip", { default_threshold: 0 })
 check("threshold changes preserve a newer group cap and model overrides", cap(edited) === 32 && cap(edited, "clip/a") === 4)
 const auto = updatedGroupSettings(edited, "clip", { default_batch_size: null })
 check("Auto preserves a zero threshold", cap(auto) === null && jobDefaults(auto, "clip").default_threshold === 0)
+
 finish()

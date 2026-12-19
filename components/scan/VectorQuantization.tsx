@@ -9,27 +9,13 @@ import { Label } from "@/components/ui/label"
 import { Loader2 } from "lucide-react"
 import { useSystemConfig } from "@/lib/useSystemConfig"
 import { components } from "@/lib/panoptikon"
+import { effectiveQuantsConfig, type QuantsConfig, withDefaultProfile, withoutProfile, withProfile } from "@/lib/vectorQuants"
 import { keepPreviousData } from "@tanstack/react-query"
 import { useState } from "react"
 
 type QuantStatus = components["schemas"]["VectorQuantStatus"]
 
-type QuantsConfig = components["schemas"]["VectorQuantsConfig"]
 type ProfileStatus = components["schemas"]["VectorQuantProfileStatus"]
-
-// Absent [vector_quants] section means exactly this (day-1 behavior).
-const builtinDefault: QuantsConfig = {
-    default: "default",
-    profiles: [{ name: "default", quantizer: "int8" }],
-}
-
-function effectiveQuantsConfig(config: { vector_quants?: QuantsConfig | null } | undefined): QuantsConfig {
-    const section = config?.vector_quants
-    if (!section) {
-        return { ...builtinDefault, profiles: [...(builtinDefault.profiles || [])] }
-    }
-    return { default: section.default, profiles: [...(section.profiles || [])] }
-}
 
 function profileChip(profile: ProfileStatus): string {
     if (profile.state === "removing") return "Removing"
@@ -129,10 +115,11 @@ export function VectorQuantization() {
     const quants = effectiveQuantsConfig(config)
     const configured = new Set((quants.profiles || []).map((profile) => profile.name))
 
-    const saveQuants = (next: QuantsConfig) =>
+    // The edit is applied to the section as stored when the save runs.
+    const saveQuants = (edit: (stored: QuantsConfig) => QuantsConfig) =>
         changeConfig((currentConfig) => ({
             ...currentConfig,
-            vector_quants: next,
+            vector_quants: edit(effectiveQuantsConfig(currentConfig)),
         }))
 
     const addProfile = () => {
@@ -140,22 +127,11 @@ export function VectorQuantization() {
         if (!name || configured.has(name)) {
             return
         }
-        const profiles = [
-            ...(quants.profiles || []),
-            { name, quantizer: "int8" },
-        ]
-        saveQuants({ default: quants.default ?? name, profiles })
+        saveQuants((stored) => withProfile(stored, name))
         setNewName("")
     }
-    const removeProfile = (name: string) => {
-        const profiles = (quants.profiles || []).filter((profile) => profile.name !== name)
-        const nextDefault =
-            quants.default === name ? (profiles[0]?.name ?? null) : quants.default
-        saveQuants({ default: profiles.length > 0 ? nextDefault : null, profiles })
-    }
-    const setDefault = (name: string) => {
-        saveQuants({ ...quants, default: name })
-    }
+    const removeProfile = (name: string) => saveQuants((stored) => withoutProfile(stored, name))
+    const setDefault = (name: string) => saveQuants((stored) => withDefaultProfile(stored, name))
 
     return (
         <FilterContainer

@@ -9,8 +9,15 @@ import { JobQueue } from "@/components/scan/JobQueue"
 import { JobHistory } from "@/components/scan/JobHistory"
 import { FailedFiles } from "@/components/scan/FailedFiles"
 import { FolderLists } from "@/components/scan/FolderLists"
+import { useSelectedDBs } from "@/lib/state/database"
+import React from "react"
 
 export function ScanInternal() {
+    const [dbs] = useSelectedDBs()
+    // A database switch remounts its settings: no draft, row selection or
+    // previous database's query data carries over. A save already made
+    // still lands in the database it was made in (lib/configSave.ts).
+    const settingsKey = JSON.stringify([dbs.index_db, dbs.user_data_db])
     // pb-4: cards only carry a top margin (FilterContainer), so without this
     // the last card sits flush against the scroll viewport's bottom edge.
     return <div className="pb-4">
@@ -18,11 +25,13 @@ export function ScanInternal() {
             <SwitchDB />
             <CreateNewDB />
         </div>
-        <Config />
-        <FolderLists />
-        <ContinuousScan />
-        <VectorQuantization />
-        <GroupList />
+        <React.Fragment key={settingsKey}>
+            <Config />
+            <FolderLists />
+            <ContinuousScan />
+            <VectorQuantization />
+            <GroupList />
+        </React.Fragment>
         <JobQueue />
         <JobHistory />
         <FailedFiles />

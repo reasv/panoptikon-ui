@@ -76,3 +76,18 @@ export function mergeThumbnailFormats(value: unknown, selected: string[]): strin
     const added = selected.filter((format) => !kept.includes(format))
     return [...kept, ...added]
 }
+
+// ONE CLICK, APPLIED TO THE STORED LIST. `shown` is what the control drew
+// and `selected` what it reports after the click; the difference is the
+// click. Saves are queued (lib/configSave.ts), so the stored list may already
+// carry an earlier click that `shown` predates: applying the difference
+// keeps both, where writing `selected` would undo the earlier one. A click
+// that would empty the list leaves the stored formats (the control refuses it).
+export function toggledThumbnailFormats(stored: unknown, shown: string[], selected: string[]): string[] {
+    const added = selected.filter((format) => !shown.includes(format))
+    const removed = shown.filter((format) => !selected.includes(format))
+    const base = effectiveThumbnailFormats(stored)
+    const next = [...base.filter((format) => !removed.includes(format)), ...added.filter((format) => !base.includes(format))]
+    const merged = mergeThumbnailFormats(stored, next)
+    return merged.length > 0 ? merged : mergeThumbnailFormats(stored, base)
+}

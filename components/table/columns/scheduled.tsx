@@ -1,9 +1,12 @@
 import { ColumnDef } from "@tanstack/react-table"
 import { components } from "@/lib/panoptikon"
 import { Checkbox } from "@/components/ui/checkbox"
-import { pendingBatchSize } from "@/lib/jobSettings"
 
-export const scheduleColumns: ColumnDef<components["schemas"]["CronJob"]>[] = [
+// `batch_label` is scheduledBatchSize (lib/jobSettings.ts): it needs the
+// config's job settings, which a column cannot see.
+export type ScheduledRow = components["schemas"]["CronJob"] & { batch_label: string }
+
+export const scheduleColumns: ColumnDef<ScheduledRow>[] = [
     {
         id: "select",
         header: ({ table }) => (
@@ -35,7 +38,7 @@ export const scheduleColumns: ColumnDef<components["schemas"]["CronJob"]>[] = [
         id: "batch_size",
         accessorKey: "batch_size",
         header: "Max Batch Size",
-        cell: ({ row }) => pendingBatchSize(row.original.batch_size),
+        cell: ({ row }) => row.original.batch_label,
     },
     {
         id: "threshold",

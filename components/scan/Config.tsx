@@ -13,13 +13,17 @@ import { ScrollArea, ScrollBar } from "../ui/scroll-area"
 import { DataTable } from "../table/dataTable"
 import { RowSelectionState } from "@tanstack/react-table"
 import { scheduleColumns } from "../table/columns/scheduled"
-import { useSystemConfig } from "@/lib/useSystemConfig"
+import { scheduledBatchSize } from "@/lib/jobSettings"
+import { CronSelection, cronRowId, followCronSelection, tickedCronIndices, withoutCronJobs } from "@/lib/cronRows"
+import { systemConfigKey, useConfigSettled, useSystemConfig } from "@/lib/useSystemConfig"
 import { useClientConfig } from "@/lib/useClientConfig"
 import { MultiBoxResponsive } from "../multiCombobox"
+import { submitJobOnce } from "./submitJobOnce"
 import {
     THUMBNAIL_FORMAT_OPTIONS,
     effectiveThumbnailFormats,
     mergeThumbnailFormats,
+    toggledThumbnailFormats,
 } from "@/lib/thumbnailFormats"
 
 function formatRunTime(time: string | null | undefined) {
@@ -51,12 +55,15 @@ export function Config() {
         },
     )
     const [cronInputValue, setCronInputValue] = React.useState('')
-
+    // Follow the saved string only. Any other save refetches `data`, and
+    // must not wipe a string being typed or one the server refused.
+    const savedCron = data?.cron_schedule
     useEffect(() => {
-        if (data) {
-            setCronInputValue(data.cron_schedule)
+        if (savedCron !== undefined) {
+            setCronInputValue(savedCron)
         }
-    }, [data])
+    }, [savedCron])
+    const { settled, settledNow } = useConfigSettled(dbs)
 
     // The gateway's cron parser is the source of truth for validity; the
     // schedule endpoint reports it after every save.
@@ -67,17 +74,38 @@ export function Config() {
             cron_schedule: cronInputValue,
         }))
     }
-    const [selected, setSelected] = React.useState<RowSelectionState>({})
+    // One row per entry, keyed by index (lib/cronRows.ts): duplicate
+    // entries are separate schedules. A change that could move an entry
+    // under a tick clears the ticks, so a refetch cannot shift them.
     const cronJobs = data?.cron_jobs || []
-    const selectedValues = data?.cron_jobs?.filter((_, index) => selected[index] === true) || []
+    const [selection, setSelection] = React.useState<CronSelection>({ jobs: [], rows: {} })
+    const shownSelection = followCronSelection(selection, cronJobs)
+    if (shownSelection !== selection) setSelection(shownSelection)
+    const setSelected = (change: RowSelectionState | ((old: RowSelectionState) => RowSelectionState)) =>
+        setSelection((old) => {
+            const rows = followCronSelection(old, cronJobs).rows
+            return { jobs: cronJobs, rows: typeof change === "function" ? change(rows) : change }
+        })
+    const cronRows = cronJobs.map((job) => ({ ...job, batch_label: scheduledBatchSize(job, data?.job_settings ?? []) }))
+    const selectedIndices = tickedCronIndices(shownSelection.rows, cronJobs.length)
     const cancelSelected = () => {
-        changeConfig((currentConfig) => ({
-            ...currentConfig,
-            cron_jobs: (currentConfig?.cron_jobs || []).filter(job => {
-                return !selectedValues.some(selectedJob => selectedJob.inference_id === job.inference_id)
-            }),
-        }))
-        setSelected({})
+        const shown = cronJobs, indices = selectedIndices
+        setSelection({ jobs: cronJobs, rows: {} })
+        changeConfig((currentConfig) => {
+            const kept = withoutCronJobs(currentConfig.cron_jobs ?? [], shown, indices)
+            if (kept === null) {
+                // Skipping the PUT also skips its onSettled refetch. Refresh
+                // the database that was shown when the removal was queued.
+                void queryClient.invalidateQueries({ queryKey: systemConfigKey(dbs) })
+                toast({
+                    title: "Nothing was removed",
+                    description: "The cron schedule changed since it was shown. Select the entries again.",
+                    variant: "destructive",
+                })
+                return null
+            }
+            return { ...currentConfig, cron_jobs: kept }
+        }, { removeCronJobs: indices })
     }
     const cronjobRunMut = $api.useMutation(
         "post",
@@ -93,8 +121,10 @@ export function Config() {
                 })
             },
         })
-    const runCronJob = async () => {
-        cronjobRunMut.mutate({ params: { query: dbs } })
+    const runningCron = React.useRef(false)
+    const runCronJob = () => {
+        if (!settledNow()) return
+        submitJobOnce(runningCron, cronjobRunMut.mutateAsync, { params: { query: dbs } })
     }
     const maintenanceMut = $api.useMutation(
         "post",
@@ -274,9 +304,13 @@ export function Config() {
                                         })
                                         return
                                     }
+                                    // Apply the click to the config as stored when the
+                                    // queued save runs, not to the list shown: an earlier
+                                    // toggle may still be saving.
                                     changeConfig((currentConfig) => ({
                                         ...currentConfig,
-                                        thumbnail_formats: next,
+                                        thumbnail_formats: toggledThumbnailFormats(
+                                            currentConfig.thumbnail_formats, thumbnailFormats, values),
                                     }))
                                 }}
                             />
@@ -389,19 +423,21 @@ export function Config() {
                         <Button
                             title="Run the cron job immediately"
                             variant="outline"
+                            disabled={!settled || cronjobRunMut.isPending}
                             onClick={runCronJob}
                         >Run Scheduled Jobs Now</Button>
                     </div>
                     <ScrollArea className="max-w-[97vw] whitespace-nowrap">
                         <DataTable
                             setRowSelection={setSelected}
-                            rowSelection={selected}
+                            rowSelection={shownSelection.rows}
                             storageKey="cronJobs"
-                            data={cronJobs}
+                            data={cronRows}
+                            getRowId={cronRowId}
                             columns={scheduleColumns}
                             header={
                                 <Button
-                                    disabled={selectedValues.length === 0}
+                                    disabled={selectedIndices.length === 0}
                                     variant="destructive"
                                     onClick={() => cancelSelected()}
                                 >

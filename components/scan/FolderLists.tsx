@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/components/ui/use-toast"
 import { Label } from "../ui/label"
-import { useSystemConfig } from "@/lib/useSystemConfig"
+import { useConfigSettled, useSystemConfig } from "@/lib/useSystemConfig"
 
 export function FolderLists() {
     const [dbs] = useSelectedDBs()
@@ -39,15 +39,20 @@ export function FolderLists() {
         },
     })
     const { config: data, changeConfig } = useSystemConfig()
-    // Update the local state whenever data is fetched
+    // A rescan reads the stored folders: wait for a folder save to land.
+    const { settled, settledNow } = useConfigSettled(dbs)
+    // Reset the text only when the saved lists change. Any other config save
+    // refetches `data`, and must not wipe an edit in progress. A database
+    // switch remounts this form (ScanInternal).
+    const loaded = data !== undefined
+    const savedIncluded = (data?.included_folders ?? []).join("\n")
+    const savedExcluded = (data?.excluded_folders ?? []).join("\n")
     useEffect(() => {
-        if (data) {
-            const includedFolders = data.included_folders || []
-            const excludedFolders = data.excluded_folders || []
-            setIncludedFolders(includedFolders.join("\n"))
-            setExcludedFolders(excludedFolders.join("\n"))
+        if (loaded) {
+            setIncludedFolders(savedIncluded)
+            setExcludedFolders(savedExcluded)
         }
-    }, [data])
+    }, [loaded, savedIncluded, savedExcluded])
 
     const updateFolders = async () => {
         changeConfig((currentConfig) => {
@@ -66,6 +71,7 @@ export function FolderLists() {
     }
 
     const rescanFolders = () => {
+        if (!settledNow()) return
         rescan.mutate({
             params: {
                 query: dbs,
@@ -120,6 +126,8 @@ export function FolderLists() {
             <Button
                 className="mt-4"
                 variant="outline"
+                // Until this database's lists are read, the text is not theirs.
+                disabled={!loaded}
                 onClick={() => updateFolders()}
             >
                 Save And Scan New Paths
@@ -127,6 +135,7 @@ export function FolderLists() {
             <Button
                 className="ml-4 mt-4"
                 variant="outline"
+                disabled={!settled}
                 onClick={() => rescanFolders()}
             >
                 Rescan All Paths

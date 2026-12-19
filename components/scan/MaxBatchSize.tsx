@@ -1,56 +1,31 @@
 import { Label } from "@/components/ui/label"
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
-import { useEffect, useState } from "react"
-
-// Initial cap when the user switches Auto off.
-const DEFAULT_CAP = 64
+import { useMaxBatchSize } from "@/lib/maxBatchSize"
 
 /**
  * Max batch size: `null` is auto (the inference server sizes batches), a
- * number only lowers that ceiling. The switch updates optimistically and
- * reverts when `setValue` resolves `false`.
+ * number only lowers that ceiling. Edits show at once and revert when
+ * `setValue` resolves `false`.
  */
 export function MaxBatchSize({
     value,
     setValue,
+    overrides = 0,
 }: {
     value: number | null | undefined
     setValue: (value: number | null) => Promise<boolean>
+    // Models with their own saved cap, which applies instead of this one.
+    overrides?: number
 }) {
-    const savedCap = typeof value === "number" && value > 0 ? value : null
-    const [capped, setCapped] = useState(savedCap !== null)
-    // Kept so switching Auto off again restores the user's own cap.
-    const [lastCap, setLastCap] = useState(savedCap ?? DEFAULT_CAP)
-    const [slider, setSlider] = useState([savedCap ?? DEFAULT_CAP])
-    useEffect(() => {
-        setCapped(savedCap !== null)
-        if (savedCap !== null) {
-            setSlider([savedCap])
-            setLastCap(savedCap)
-        }
-    }, [savedCap])
-
-    const toggleAuto = async (auto: boolean) => {
-        setCapped(!auto)
-        if (!auto) {
-            setSlider([lastCap])
-        }
-        if (!(await setValue(auto ? null : lastCap))) {
-            setCapped(savedCap !== null)
-            setSlider([savedCap ?? lastCap])
-        }
-    }
-
-    const commitCap = async (cap: number) => {
-        setLastCap(cap)
-        if (!(await setValue(cap))) {
-            setSlider([savedCap ?? DEFAULT_CAP])
-        }
-    }
+    const control = useMaxBatchSize(value, setValue)
+    const capped = control.capped
+    const slider = [control.cap]
 
     const tooltip = capped
-        ? `Never more than ${slider[0]} items at once.`
+        ? overrides > 0
+            ? `Group maximum of ${slider[0]} ${slider[0] === 1 ? "item" : "items"} per batch. ${overrides === 1 ? "One model has its own limit." : `${overrides} models have their own limits.`}`
+            : `Never more than ${slider[0]} ${slider[0] === 1 ? "item" : "items"} at once.`
         : "Turn off Auto to set a maximum number of items per batch."
     return (
         <div className="flex flex-col items-left rounded-lg border p-4 mt-4">
@@ -69,7 +44,7 @@ export function MaxBatchSize({
                     <div className="text-lg">{capped ? slider[0] : "Auto"}</div>
                     <Switch
                         checked={!capped}
-                        onCheckedChange={toggleAuto}
+                        onCheckedChange={(auto) => void control.setAuto(auto)}
                         aria-label="Let the server choose the batch size"
                     />
                 </div>
@@ -78,10 +53,10 @@ export function MaxBatchSize({
                 <>
                     <Slider
                         value={slider}
-                        onValueChange={setSlider}
-                        onValueCommit={(committed) => commitCap(committed[0])}
+                        onValueChange={([next]) => control.drag(next)}
+                        onValueCommit={([next]) => void control.commitCap(next)}
                         min={1}
-                        max={Math.max(256, lastCap, savedCap ?? 0)}
+                        max={control.max}
                         step={1}
                         className="mt-4"
                         aria-label="Max batch size"
