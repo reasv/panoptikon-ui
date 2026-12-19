@@ -33,7 +33,8 @@ export const dataLogColumns: ColumnDef<components["schemas"]["LogRecord"]>[] = [
     {
         id: "id",
         accessorKey: "id",
-        header: "ID",
+        // data_log.id; Job Errors maps its rows to this id.
+        header: "History ID",
     },
     {
         accessorKey: "start_time",
@@ -64,9 +65,15 @@ export const dataLogColumns: ColumnDef<components["schemas"]["LogRecord"]>[] = [
                 </Button>
             )
         },
-        cell: ({ row }) => {
+        cell: ({ row, table }) => {
             if (row.getValue("failed")) {
-                return `(Failed) ${prettyPrintDate(row.getValue("end_time"))}`
+                const ended = `(Failed) ${prettyPrintDate(row.getValue("end_time"))}`
+                // The status column explains a failure. Hidden (a saved
+                // column choice outlives the default), the reason goes here.
+                const reason = table.getColumn("status")?.getIsVisible()
+                    ? null
+                    : row.original.failure_reason
+                return reason ? withReason(ended, reason) : ended
             }
             if (row.getValue("completed")) {
                 return prettyPrintDate(row.getValue("end_time"))
@@ -278,17 +285,34 @@ export const dataLogColumns: ColumnDef<components["schemas"]["LogRecord"]>[] = [
         },
         // Prefer the recorded `outcome` (`completed` alone shows a partial job as
         // "Completed"); older rows and running jobs carry "running" and fall through.
+        // The reason is the only place a job-level failure (a model that
+        // could not load, every item failing) is explained.
         cell: ({ row }) => {
-            switch (row.original.outcome) {
-                case "completed": return "Completed"
-                case "partial": return "Partly done"
-                case "failed": return "Failed"
-                case "cancelled": return "Cancelled"
-            }
-            return row.getValue("completed") ? "Completed" :
-                row.getValue("failed") ? "Failed" :
-                    row.getValue("status") === -1 ? "Stopped" :
-                        "Processing"
+            const label = jobStatusLabel(row.original, row.getValue("status"))
+            const reason = row.original.failure_reason
+            return reason ? withReason(label, reason) : label
         },
     }
 ]
+
+function withReason(label: string, reason: string) {
+    return (
+        <div className="min-w-48 max-w-md whitespace-normal">
+            <div>{label}</div>
+            <div className="break-words text-xs text-gray-400">{reason}</div>
+        </div>
+    )
+}
+
+function jobStatusLabel(row: components["schemas"]["LogRecord"], status: unknown) {
+    switch (row.outcome) {
+        case "completed": return "Completed"
+        case "partial": return "Partly done"
+        case "failed": return "Failed"
+        case "cancelled": return "Cancelled"
+    }
+    return row.completed ? "Completed" :
+        row.failed ? "Failed" :
+            status === -1 ? "Stopped" :
+                "Processing"
+}

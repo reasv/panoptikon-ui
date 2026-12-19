@@ -170,17 +170,25 @@ export function ExtractionFailures({ jobs = false }: { jobs?: boolean }) {
     // job errors, including memory refusals on otherwise valid files.
     if (jobs) {
         const failures = data?.job_failures ?? []
+        // Only for a server older than `log_id`: failed_jobs shares this
+        // page's window, so it maps only the rows whose job is on it.
+        const pageJobs = new Map((data?.failed_jobs ?? []).flatMap((job) =>
+            job.job_id == null ? [] : [[job.job_id, job.log_id] as const]))
         return (
             <FailureTable
                 offset={offset}
                 setOffset={setOffset}
                 total={data?.job_failures_total ?? 0}
                 rows={failures.length}
-                headers={["Job", "Model", "Error", "Path", "Stage", "When"]}
+                headers={["History ID", "Model", "Error", "Path", "Stage", "When"]}
             >
                 {failures.map((failure) => (
                     <TableRow key={failure.id}>
-                        <TableCell>#{failure.job_id}</TableCell>
+                        <HistoryIdCell
+                            historyId={failure.log_id !== undefined
+                                ? failure.log_id
+                                : pageJobs.get(failure.job_id)}
+                        />
                         <TableCell className="font-mono">{failure.setter_name}</TableCell>
                         <TableCell className="min-w-64 max-w-lg whitespace-pre-wrap break-words">
                             {failure.error}
@@ -440,6 +448,26 @@ function PathCell({ path, fallback }: { path?: string | null; fallback: string }
 
 // A blocked row always names its dependency, and that name is the actionable
 // part ("install ffmpeg"), so it rides in the same cell as the class.
+// The job's History ID (`data_log.id`), never its internal `data_jobs.id`:
+// the two differ in general, and the internal one would name another run in
+// Job History. `null` means the server found no history row for the job;
+// `undefined` means a server older than `log_id` did not say.
+function HistoryIdCell({ historyId }: { historyId: number | null | undefined }) {
+    if (historyId != null) return <TableCell>#{historyId}</TableCell>
+    return (
+        <TableCell>
+            <span
+                className="text-muted-foreground"
+                title={historyId === null
+                    ? "Job History has no entry for this job."
+                    : "This server does not report the History ID of a job error, and its job is not among the failed jobs on this page."}
+            >
+                {historyId === null ? "Not in history" : "Unknown"}
+            </span>
+        </TableCell>
+    )
+}
+
 function ClassCell({ errorClass, blocker }: { errorClass: string; blocker?: string | null }) {
     return (
         <TableCell>

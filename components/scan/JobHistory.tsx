@@ -1,6 +1,6 @@
 import { $api } from "@/lib/api"
 import { useSelectedDBs } from "@/lib/state/database"
-import { keepPreviousData, useQueryClient } from "@tanstack/react-query"
+import { useQueryClient } from "@tanstack/react-query"
 import { fileScanColumns } from "@/components/table/columns/filescan"
 import { DataTable } from "@/components/table/dataTable"
 import { dataLogColumns } from "@/components/table/columns/datascan"
@@ -12,6 +12,15 @@ import { useToast } from "../ui/use-toast"
 import { RowSelectionState } from "@tanstack/react-table"
 import { Button } from "../ui/button"
 import { useJobHistoryTab } from "@/lib/state/ScanTabs"
+import { submitJobOnce } from "./submitJobOnce"
+import {
+    DbSelection,
+    dbSelectionKey,
+    historyRowId,
+    selectedHistoryIds,
+    selectionForDb,
+    updateDbSelection,
+} from "./historySelection"
 
 export function JobHistory() {
     const [jobHistoryTab, setJobHistoryTab] = useJobHistoryTab()
@@ -49,15 +58,24 @@ export function DataExtractionHistory() {
                 },
             },
         },
-        {
-            refetchInterval: 2500,
-            placeholderData: keepPreviousData,
-        },
+        // No keepPreviousData: on a database switch it would list the old
+        // database's runs, whose History IDs mean other runs here.
+        { refetchInterval: 2500 },
     )
     const { toast } = useToast()
     const queryClient = useQueryClient()
-    const [selected, setSelected] = React.useState<RowSelectionState>({})
-    const selectedValues = (data || []).filter((_, index) => selected[index] === true)
+    // Keyed by History ID and by database: see historySelection.ts.
+    const db = dbSelectionKey(dbs)
+    const [stored, setSelection] = React.useState<DbSelection>({ db, rows: {} })
+    const selection = selectionForDb(stored, db)
+    // Drop a selection made in another database (state adjusted during
+    // render, so no frame ever shows or sends it).
+    if (selection !== stored) setSelection(selection)
+    const selected = selection.rows
+    const setSelected = (update: RowSelectionState | ((old: RowSelectionState) => RowSelectionState)) =>
+        setSelection((current) => updateDbSelection(current, db, update))
+    const selectedIds = selectedHistoryIds(data || [], selected)
+    const deleting = React.useRef(false)
     const deleteJobData = $api.useMutation(
         "delete",
         "/api/jobs/data/history", {
@@ -72,16 +90,25 @@ export function DataExtractionHistory() {
                 title: "Scheduled Data Deletion",
                 description: "The selected data deletion has been scheduled.",
             })
-            setSelected({})
-        }
+            setSelection({ db, rows: {} })
+        },
+        onError: (error) => {
+            const detail = (error as { detail?: string } | null)?.detail
+            toast({
+                title: "Data Deletion Failed",
+                description: detail || "The server rejected the request",
+                variant: "destructive",
+            })
+        },
     })
 
     const deleteSelected = () => {
-        deleteJobData.mutate({
+        if (selectedIds.length === 0) return
+        submitJobOnce(deleting, deleteJobData.mutateAsync, {
             params: {
                 query: {
                     ...dbs,
-                    log_ids: selectedValues.map((job) => job.id),
+                    log_ids: selectedIds,
                 },
             },
         })
@@ -94,15 +121,17 @@ export function DataExtractionHistory() {
                 storageKey="dataextraction"
                 data={data || []}
                 columns={dataLogColumns}
+                getRowId={historyRowId}
                 filterColumn="setter"
                 filterPlaceholder="Search model..."
                 header={
                     <Button
-                        disabled={selectedValues.length === 0}
+                        disabled={selectedIds.length === 0 || deleteJobData.isPending}
                         variant="destructive"
                         onClick={() => deleteSelected()}
                     >
-                        Delete Saved Data
+                        {/* The count includes runs filtered out or on another page */}
+                        Delete Saved Data{selectedIds.length > 0 ? ` (${selectedIds.length})` : ""}
                     </Button>
                 }
                 defaultColumnVisibility={{
@@ -122,7 +151,8 @@ export function DataExtractionHistory() {
                     "total_remaining": false,
                     "completed": false,
                     "failed": false,
-                    "status": false,
+                    // `status` is shown by default: it carries the failure
+                    // reason, the only explanation of a job-level failure.
                 }}
             />
             <ScrollBar orientation="horizontal" />
@@ -143,10 +173,8 @@ export function FileScanHistory() {
                 },
             },
         },
-        {
-            refetchInterval: 2500,
-            placeholderData: keepPreviousData,
-        },
+        // As above: never list another database's history under this one.
+        { refetchInterval: 2500 },
     )
     return (
         <ScrollArea className="max-w-[97vw] whitespace-nowrap">
