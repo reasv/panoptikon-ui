@@ -1820,6 +1820,8 @@ export interface components {
             peak_allocated_mb?: number | null;
             /** Format: int64 */
             peak_reserved_mb?: number | null;
+            /** Format: int64 */
+            peak_rss_mb?: number | null;
             /**
              * @description The pool release this batch re-grew from (`"trim"`, `"shrink"`,
              *     `"growth"` or `"spill"`), on the first batch after it only.
@@ -1827,6 +1829,13 @@ export interface components {
             regrow_after?: string | null;
             /** Format: int64 */
             reserved_before_mb?: number | null;
+            /** Format: int64 */
+            rss_after_mb?: number | null;
+            /**
+             * Format: int64
+             * @description Worker resident set in MiB before, during and after the batch.
+             */
+            rss_before_mb?: number | null;
             /**
              * Format: int64
              * @description Per-worker sequence number; a gap means the ring evicted samples.
@@ -2533,20 +2542,30 @@ export interface components {
         };
         /** @description The fitted cost model in `GET /health`. */
         FitHealth: {
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Fitted fixed cost in MiB. A live allocation can raise this floor.
+             */
             intercept_mb: number;
             /**
              * Format: double
-             * @description Observed reserved/allocated ratio, raised a tenth (three times at
-             *     most) by out-of-memory windows at the limit of the device's room; a
-             *     grant is `(max(0, intercept) + slope × units) × pool_margin`.
-             *     Runtime-only.
+             * @description Current multiplier from allocated to reserved memory. A room-sized
+             *     allocation failure may raise it by ten percent, up to three steps
+             *     per run. A recent local failure on this card can set a temporary
+             *     floor across restarts.
              */
             pool_margin: number;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Median absolute fit error in MiB.
+             */
             residual_mb: number;
+            /** @description Number of measured batch sizes behind this fit, including a seeded fit. */
             samples: number;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Estimated additional device MiB per model cost unit.
+             */
             slope_mb_per_unit: number;
         };
         FolderValidation: {
@@ -2562,67 +2581,82 @@ export interface components {
             excluded_folders: string[];
             included_folders: string[];
         };
-        /** @description One GPU's ledger state in `GET /health`. */
+        /** @description Admission accounting for a single device in `GET /health`. */
         GpuBudgetHealth: {
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Configured fraction of capacity available to admission, absent if uncapped.
+             */
             cap_fraction?: number | null;
             /**
              * Format: int64
-             * @description `Σ` per-worker `footprint + max(0, grants − pool growth)`; what
-             *     `headroom_mb` subtracts. On the CPU device it includes GPU replicas'
-             *     resident sets and RAM bookings, as `footprints_mb` and `grants_mb` do.
+             * @description Worker charges in MiB, including outstanding reservations beyond
+             *     reusable memory. The CPU device also accounts for GPU workers' host RAM.
              */
             charges_mb: number;
-            /** @description `"cuda"`, `"rocm"`, `"mps"` or `"cpu"`; a host can list several kinds. */
+            /** @description Backend for this device (`cuda`, `rocm`, `mps` or `cpu`). */
             device_kind: string;
-            /** @description False when no free reading exists yet and `external_mb` is assumed 0. */
+            /** @description Whether a free-memory reading was available to estimate external usage. */
             external_known: boolean;
             /**
              * Format: int64
-             * @description `max(0, total − free − Σ our footprints)`: what other processes hold.
-             *     On unified memory the footprints of every device sharing the RAM
-             *     count, an APU's only beyond the carve-out it can still use. On a GPU
-             *     that spills to system RAM, while it reads full or our own memory on it
-             *     changed since its last reading, at least its value at the last reading
-             *     that was neither. An APU reports this, the reserve, the limit and the
-             *     headroom from the side that binds: its VRAM and GTT (its own memory
-             *     only) or the RAM behind it.
+             * @description Estimated MiB used outside our workers, zero before the first reading.
+             *     Unified devices account for peers using the same RAM. An APU reports
+             *     the more restrictive of device and host memory. A full device that
+             *     can spill to RAM retains a floor from the last reading before it filled.
              */
             external_mb: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Milliseconds since the reading or its latest adjustment for a worker's
+             *     footprint change. Absent before the first reading.
+             */
             external_sample_age_ms?: number | null;
             /**
-             * @description Source of the freshest free reading: `"nvml"`, `"torch"`,
-             *     `"nvidia-smi"` or `"amdgpu-sysfs"`.
+             * @description Source of the current reading, e.g. `nvml`, `torch`, `amdgpu-sysfs`,
+             *     `mps` or `ram`. Absent until the first reading.
              */
             external_source?: string | null;
-            /** Format: int64 */
-            footprints_mb: number;
             /**
-             * @description Calibration profile key (`sm_120`, `gfx1100`, `apple-m3`, `cpu`); `null`
-             *     until a load report names one.
+             * Format: int64
+             * @description MiB currently held by workers. On the CPU device this includes the
+             *     observed resident sets of GPU workers that book host RAM.
              */
+            footprints_mb: number;
+            /** @description Calibration architecture such as `sm_120` or `gfx1100`, absent until known. */
             gpu_arch?: string | null;
+            /** @description Device name from the host inventory or an admitted worker. */
             gpu_name: string;
+            /** @description Ledger key used for device placement and per-device budget settings. */
             gpu_uuid: string;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description MiB reserved for outstanding windows, including GPU workers' host
+             *     bookings on the CPU device. Reusable memory can overlap this figure.
+             */
             grants_mb: number;
+            /** @description Number of outstanding windows belonging to workers on this device. */
             grants_outstanding: number;
             /**
              * Format: int64
-             * @description `limit_mb − charges_mb − load_reservations_mb`.
+             * @description Remaining MiB after worker charges and in-flight loads, floored at zero.
              */
             headroom_mb: number;
             /**
              * Format: int64
-             * @description Admission budget after reserving space within both the configured
-             *     partition and physical memory. External usage and RAM-domain peers
-             *     reduce physical room. An APU can still use its dedicated carve-out.
+             * @description Admission budget in MiB after the configured cap, reserve, external
+             *     usage and claims from peers sharing host RAM.
              */
             limit_mb: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description MiB reserved for loads in progress, including host staging on the CPU device.
+             */
             load_reservations_mb: number;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Device reserve fraction before any model-specific widening or minimum.
+             */
             margin: number;
             /**
              * Format: int64
@@ -2630,17 +2664,17 @@ export interface components {
              */
             reserve_mb: number;
             /**
-             * @description `"user_margin"` (configured, uncapped), `"capped_default"` (default
-             *     fraction, clamped), `"gpu_floor"` (3 % of the card, at most 1 GiB,
-             *     where the default fraction gives less; not on Apple Silicon),
-             *     `"flat_default"` (the cap itself, on a CUDA GPU that spills to system
-             *     RAM) or `"ram_floor"` (the minimum on the CPU device, an APU and Apple
-             *     Silicon: a tenth of RAM, at most 16 GiB, at least 2 GiB or a quarter
-             *     of RAM).
+             * @description Rule that set the reserve. `user_margin` is configured, `capped_default`
+             *     and `flat_default` are device defaults, and `gpu_floor` and `ram_floor`
+             *     are minimum reserves for the corresponding kind of memory.
              */
             reserve_rule: string;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Device capacity used by admission, in MiB, including any adopted worker total.
+             */
             total_mb: number;
+            /** @description Resident workers assigned to this device, ordered by model ID. */
             workers: components["schemas"]["LedgerWorkerHealth"][];
         };
         /** @description One visible GPU, from nvidia-smi (CUDA) or KFD topology (ROCm). */
@@ -2685,8 +2719,8 @@ export interface components {
             /** @description Visible GPUs by UUID; empty when the host has no inventory. */
             gpus: components["schemas"]["GpuInfo"][];
             /**
-             * @description Inference client transports held by this process, by base URL. A
-             *     gateway forwarding to a remote inference server reports its own here.
+             * @description Inference client transports by base URL on the process answering this
+             *     request. A gateway reports its own clients here.
              */
             inference_clients: components["schemas"]["InferenceTransportHealth"][];
             /** @description Models whose loads are failing, sorted by inference_id. */
@@ -2705,6 +2739,11 @@ export interface components {
             shutting_down: boolean;
             /** @description `"ok"` normally, `"shutting_down"` once shutdown has begun. */
             status: string;
+            /**
+             * @description On forwarded reports, one client list per upstream process, nearest
+             *     gateway first and the inference server last. Absent on direct reports.
+             */
+            upstream_inference_clients?: components["schemas"]["InferenceTransportHealth"][][] | null;
             /** @description Per-GPU VRAM ledger state; empty with no GPU inventory. */
             vram: components["schemas"]["GpuBudgetHealth"][];
         };
@@ -2874,7 +2913,7 @@ export interface components {
             failures?: number | null;
             /**
              * @description A stable token: [`WORKER_DIED_KIND`], [`REQUEST_INCOMPLETE_KIND`],
-             *     [`BODY_BUDGET_KIND`], `load_cooldown`.
+             *     [`BODY_BUDGET_KIND`], [`MODEL_UNLOADED_KIND`], `load_cooldown`.
              */
             kind: string;
             /** @description The last error that put the model in this state. */
@@ -3066,9 +3105,17 @@ export interface components {
             id: number;
             /**
              * Format: int64
-             * @description The `data_jobs` id of the job that failed the item; see `FailedJob`.
+             * @description The internal `data_jobs` ID of the job that failed the item. It can
+             *     differ from the History ID.
              */
             job_id: number;
+            /**
+             * Format: int64
+             * @description The History ID (`data_log.id`) shared with Job History and
+             *     `FailedJobRecord.log_id`. This links the item to its job on any page.
+             *     Null only when no history row names the job.
+             */
+            log_id?: number | null;
             mime_type: string;
             /** @description When the item failed (not when the record was written). */
             occurred_at: string;
@@ -3126,29 +3173,35 @@ export interface components {
         LedgerWorkerHealth: {
             /**
              * Format: int64
-             * @description Allocator retries in the last window that reported them, and the total.
-             *     Absent off CUDA; absent is not zero.
+             * @description Allocation retries in the last window reporting a count. Absent without telemetry.
              */
             alloc_retries_last_window?: number | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Total reported allocation retries for this replica. Absent without telemetry.
+             */
             alloc_retries_total?: number | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Device memory in MiB attributed to this load, absent if unmeasured.
+             */
             base_mb?: number | null;
             /**
              * Format: int64
-             * @description `footprint + max(0, grants − pool growth)`: this replica's charge now.
-             *     On the CPU device `footprint + grants`.
+             * @description MiB charged to the device for this replica, including the portion of
+             *     grants beyond its reusable pool. CPU grants reserve new memory.
              */
             charge_mb: number;
             /**
              * Format: int32
-             * @description Consecutive clean windows since the last negative sample.
+             * @description Clean windows since the last negative sample or deflation repayment.
              */
             clean_windows: number;
             /**
              * Format: int64
-             * @description Temporary limit after a likely memory kill. Starts at half the lost
-             *     budget, then doubles for two clean windows before it is removed.
+             * @description Temporary limit in model units after a likely memory kill. A lost
+             *     multi-item batch halves the attempted size, or the grant if unknown.
+             *     Two full clean windows at the retry size lift the limit.
              */
             death_cap_units?: number | null;
             /**
@@ -3164,12 +3217,17 @@ export interface components {
             fit?: null | components["schemas"]["FitHealth"];
             /**
              * Format: int64
-             * @description `base + max(0, reserved − reserved_at_load)`: this resident's footprint.
+             * @description Current footprint in MiB, including pool growth above its load level.
              */
             footprint_mb: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description MiB reserved on this device by this replica's outstanding windows.
+             */
             grants_mb: number;
+            /** @description Number of windows holding a grant for this replica. */
             grants_outstanding: number;
+            /** @description Model ID of this replica, including its registry group. */
             inference_id: string;
             /**
              * @description A trial on this machine measured the sizes next to `knee_units` and
@@ -3180,22 +3238,30 @@ export interface components {
             knee_is_local: boolean;
             /**
              * Format: int64
-             * @description The working batch size: the smallest whose rate measured within 5 %
-             *     of the best, or the size this replica opened at until a trial has
-             *     measured the sizes next to it.
+             * @description Working batch size in model cost units, seeded or learned. Absent
+             *     until a working size is chosen.
              */
             knee_units?: number | null;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Whole duration of that batch in milliseconds, absent if unreported.
+             */
             last_regrow_batch_ms?: number | null;
             /**
              * Format: int64
-             * @description The first batch after a host-requested release: MiB the pool grew back,
-             *     and that batch's whole duration.
+             * @description MiB regained by the pool on the first batch after a requested trim,
+             *     absent until measured.
              */
             last_regrow_mb?: number | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description MiB released by the latest measured trim, absent before one was measured.
+             */
             last_release_mb?: number | null;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Milliseconds spent releasing the pool, absent if no timing was reported.
+             */
             last_release_ms?: number | null;
             /**
              * Format: int32
@@ -3205,15 +3271,15 @@ export interface components {
             local_samples: number;
             /**
              * Format: int64
-             * @description Ratchet anchor: largest locally measured clean priced batch.
+             * @description Largest clean batch in model cost units, possibly seeded from a
+             *     matching profile. Zero before any size is known.
              */
             max_units_measured: number;
-            /** @description Demand signal behind the contention split. */
+            /** @description Latest count of requests awaiting or receiving service, used to share room. */
             pending_requests: number;
             /**
              * Format: int64
-             * @description Trims that freed memory, and the last one's MiB and `empty_cache()`
-             *     time. Absent off CUDA and MPS.
+             * @description Trims that released memory. Absent until a worker reports a release amount.
              */
             pool_releases?: number | null;
             /**
@@ -3230,33 +3296,45 @@ export interface components {
              *     above normal.
              */
             pressure_regrow_to_units?: number | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Host MiB booked by outstanding windows, including reusable resident growth.
+             */
             ram_booked_mb: number;
+            /** @description Whether host RAM or a host allocation failure constrained the last grant. */
             ram_ceiling_binding: boolean;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Estimated host MiB per model cost unit, from this run or a matching
+             *     local profile. Absent until measured. Fixed costs and conservative
+             *     extrapolation can increase a booking beyond this rate.
+             */
             ram_mb_per_unit?: number | null;
             /**
              * Format: int64
-             * @description A GPU replica's host RAM, booked on the CPU device: its resident set
-             *     (absent when its RAM is not booked), the MiB per unit its grants book
-             *     (absent until a batch measured it), what its outstanding grants hold
-             *     booked, and whether host RAM capped its last grant.
+             * @description Latest worker or host reading of the replica's resident set in MiB.
+             *     Absent when there is no separate host RAM booking.
              */
             ram_resident_mb?: number | null;
             /**
              * Format: int64
-             * @description The allocator pool at load and now; on the CPU device the replica's
-             *     resident set.
+             * @description Allocator pool at load in MiB, or CPU resident set. Absent if unknown.
              */
             reserved_at_load_mb?: number | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Latest allocator pool in MiB, or CPU resident set. Absent if unknown.
+             */
             reserved_mb?: number | null;
             /**
              * Format: int32
              * @description Full windows at `knee_units` still to run before the next trial.
              */
             retest_after_windows: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Initial batch size before calibration, zero for a resident-only model.
+             */
             seed_units: number;
             /**
              * Format: int64
@@ -3272,8 +3350,9 @@ export interface components {
             trial_units?: number | null;
             /**
              * Format: int64
-             * @description The unit budget as of this snapshot: the batch size under the ratchet,
-             *     at most the working size while macOS reports memory pressure.
+             * @description Batch target under the ratchet, memory pressure and host RAM ceiling
+             *     at this snapshot. Zero for a resident-only model. Queue contents
+             *     and device sharing can lower the target.
              */
             unit_budget: number;
         };
@@ -3281,7 +3360,7 @@ export interface components {
         LoadCooldownHealth: {
             /**
              * Format: int32
-             * @description Consecutive failed loads.
+             * @description Consecutive failed loads or fatal worker exits during prediction.
              */
             failures: number;
             inference_id: string;
@@ -3321,7 +3400,10 @@ export interface components {
              * @description Attempted items with no verdict (`errors` minus `input_errors`).
              */
             failed_items: number;
-            /** @description Why the job ended as it did (`partial`, `failed`, `cancelled`). */
+            /**
+             * @description Why the job ended as it did (`partial`, `failed`, `cancelled`). Always
+             *     null on a DB not yet migrated to the column.
+             */
             failure_reason?: string | null;
             /** Format: int64 */
             id: number;
@@ -3343,7 +3425,8 @@ export interface components {
             other_files: number;
             /**
              * @description How the job ended: `completed`, `partial`, `failed`, `cancelled` or
-             *     `running`; derived for rows from before the column ([`OUTCOME_SQL`]).
+             *     `running`; derived for rows from before the column, and for a DB not yet
+             *     migrated to it ([`JobOutcomeSchema`]).
              */
             outcome: string;
             setter: string;
@@ -3657,7 +3740,8 @@ export interface components {
             inference_id: string;
             /**
              * Format: int64
-             * @description Unit budget of the last window's grant; `null` on the unpriced path.
+             * @description Last dispatched unit budget. An unpriced window sets this to
+             *     `null`, and a window refused before dispatch leaves it unchanged.
              */
             last_grant_units?: number | null;
             /**
@@ -4082,12 +4166,12 @@ export interface components {
         PredictBodyBudgetHealth: {
             /**
              * Format: int64
-             * @description [`PREDICT_INFLIGHT_BODY_BYTES`]: predict body bytes held at once.
+             * @description Aggregate budget in bytes. A larger legal body can run alone.
              */
             budget_bytes: number;
             /**
              * Format: int64
-             * @description Of those, how many are reserved now: arriving plus being parsed.
+             * @description Bytes reserved for arriving, parsed, queued and executing inputs.
              */
             in_flight_bytes: number;
             /**
@@ -4866,9 +4950,8 @@ export interface components {
              *     This parameter is only relevant when the source text has a confidence value.
              *     The confidence of the source text is multiplied by the confidence of the other
              *     source text when calculating the distance between two items.
-             *     The formula for the distance calculation is as follows:
-             *     ```
-             *     weights = POW(COALESCE(text.confidence, 1)), src_confidence_weight)
+             *     ```text
+             *     weights = POW(COALESCE(text.confidence, 1) * COALESCE(other_text.confidence, 1), confidence_weight)
              *     distance = SUM(distance * weights) / SUM(weights)
              *     ```
              *     So this weight is the exponent to which the confidence is raised, which means that it can be greater than 1.
@@ -4881,10 +4964,10 @@ export interface components {
              *     on the embedding distance aggregation.
              *     Default is 0.0, which means that the confidence of the source text language detection
              *     does not affect the distance calculation.
-             *     Totally analogous to `src_confidence_weight`, but for the language confidence.
+             *     This applies the same calculation as `confidence_weight` to language confidence.
              *     When both are present, the results of the POW() functions for both are multiplied together before being applied to the distance.
-             *     ```
-             *     weights = POW(..., src_confidence_weight) * POW(..., src_language_confidence_weight)
+             *     ```text
+             *     weights = POW(..., confidence_weight) * POW(..., language_confidence_weight)
              *     ```
              */
             language_confidence_weight?: number;
@@ -6418,7 +6501,7 @@ export interface operations {
                     "application/json": components["schemas"]["InferenceErrorBody"];
                 };
             };
-            /** @description Temporarily refused, with a `Retry-After`. `kind = "body_budget_exhausted"` means the server is already holding its whole predict-body budget in memory, so this body was never read and its items were never attempted — re-submit it. `kind = "load_cooldown"` is the opposite case and must not be retried before `retry_at`. */
+            /** @description Temporarily refused, with a `Retry-After`. `kind = "body_budget_exhausted"` means the server is already holding its whole predict-body budget in memory, so this body was never read and its items were never attempted. `kind = "model_unloaded"` means an unload or shutdown refused this request before prediction began. Both can be retried. `kind = "load_cooldown"` must not be retried before `retry_at`. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -6700,6 +6783,8 @@ export interface operations {
             /** @description Current system configuration */
             200: {
                 headers: {
+                    /** @description Strong validator of the stored configuration. Send unchanged as If-Match on PUT to detect concurrent edits. */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -6715,8 +6800,19 @@ export interface operations {
                 index_db?: string | null;
                 /** @description The name of the `user_data` database to open and use for this API call. Find available databases with `/api/db` */
                 user_data_db?: string | null;
+                /**
+                 * @description Indices into the stored `cron_jobs` of the entries this save removes.
+                 *     The body's `cron_jobs` must be the stored list without exactly these
+                 *     entries (409 otherwise). Names which of several entries with equal
+                 *     fields goes, with its own TOML comments and unknown keys; without it
+                 *     a save that drops one of them keeps the first.
+                 */
+                remove_cron_jobs?: number[];
             };
-            header?: never;
+            header?: {
+                /** @description Strong ETag from GET /api/jobs/config. Accepts a list of tags or * for an existing file. Omit for an unconditional save. */
+                "If-Match"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -6734,6 +6830,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemConfig"];
+                };
+            };
+            /** @description Server is in read-only mode */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `remove_cron_jobs` does not match the stored schedule; nothing was written */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The stored configuration no longer matches If-Match. Nothing was written. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
