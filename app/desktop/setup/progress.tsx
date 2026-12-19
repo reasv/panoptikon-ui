@@ -48,10 +48,10 @@ export function WizardProgress({ completion }: { completion: Completion }) {
   const outcomeById = new Map(outcomes.map((outcome) => [outcome.queue_id, outcome]))
   const terminalCount = completion.jobs.filter((job) => outcomeById.has(job.queue_id)).length
   // A "partial" job left some selected items unprocessed (its `error` says
-  // which), so it must never be reported as complete.
+  // which) and a cancelled one stopped early, so neither is reported as complete.
   const unfinished = completion.jobs.filter((job) => {
     const status = outcomeById.get(job.queue_id)?.status
-    return status === "failed" || status === "partial"
+    return status === "failed" || status === "partial" || status === "cancelled"
   })
   const allDone = completion.jobs.length > 0 && terminalCount === completion.jobs.length
   const progress = completion.jobs.length === 0 ? 0 : Math.round((terminalCount / completion.jobs.length) * 100)

@@ -13,7 +13,7 @@ type DesktopUpdateStatus = {
   target_version: string | null
   ribbon_visible: boolean
   accelerator_notice?: "cuda" | "rocm" | "mps" | "unsupported_rocm"
-  sysmem_fallback_notice?: { visible: boolean, worker_python: string | null }
+  sysmem_fallback_notice?: { visible: boolean, worker_python: string | null, python_configured?: boolean }
 }
 
 class DesktopUpdateRequestError extends Error {
@@ -71,7 +71,7 @@ export function DesktopUpdateRibbon({ onVisibilityChange }: { onVisibilityChange
   const visible = updateVisible || Boolean(notice?.visible || showAccelerator)
   useEffect(() => onVisibilityChange?.(visible), [onVisibilityChange, visible])
   if (notice?.visible) {
-    return <SysmemFallbackRibbon workerPython={notice.worker_python} onChanged={() => status.refetch()} />
+    return <SysmemFallbackRibbon workerPython={notice.worker_python} pythonConfigured={Boolean(notice.python_configured)} onChanged={() => status.refetch()} />
   }
   if (showAccelerator) {
     const message = accelerator === "unsupported_rocm"
@@ -102,8 +102,8 @@ export function DesktopUpdateRibbon({ onVisibilityChange }: { onVisibilityChange
   )
 }
 
-function SysmemFallbackRibbon({ workerPython, onChanged }:
-  { workerPython: string | null, onChanged: () => Promise<unknown> }) {
+function SysmemFallbackRibbon({ workerPython, pythonConfigured, onChanged }:
+  { workerPython: string | null, pythonConfigured: boolean, onChanged: () => Promise<unknown> }) {
   const [error, setError] = useState<string | null>(null)
   const [openError, setOpenError] = useState(false)
   const openSetting = async () => {
@@ -154,11 +154,18 @@ function SysmemFallbackRibbon({ workerPython, onChanged }:
             <ul className="list-disc space-y-1 pl-5">
               <li><b>Global Settings</b> applies it to every CUDA program on this computer.</li>
               <li>
-                <b>Program Settings</b> applies it to the program you add. Add the Python interpreter that
-                runs Panoptikon&apos;s inference workers: {workerPython
-                  ? <code className="break-all">{workerPython}</code>
-                  : <>python.exe in the folder named on the <code>home</code> line of <code>runtime\venv\pyvenv.cfg</code> in the data folder</>}.
-                The python.exe in Panoptikon&apos;s own folder only starts that one.
+                <b>Program Settings</b> applies it to the program you add.{" "}
+                {workerPython ? (
+                  <>Add <code className="break-all">{workerPython}</code>, the interpreter that runs the inference workers.</>
+                ) : pythonConfigured ? (
+                  <>Check <code>python</code> under <code>[inference_local]</code> in the Server configuration.
+                    Add the interpreter that runs the workers. If the configured program is a virtual environment
+                    launcher, use <code>python.exe</code> in the folder named by <code>home</code> in that
+                    environment&apos;s <code>pyvenv.cfg</code>.</>
+                ) : (
+                  <>Open <code>runtime\venv\pyvenv.cfg</code> in the data folder. Add <code>python.exe</code> in
+                    the folder named by <code>home</code>. Panoptikon&apos;s launcher starts that interpreter.</>
+                )}
               </li>
             </ul>
             <p>
